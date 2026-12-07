@@ -55,7 +55,6 @@ $script:Defaults = [ordered]@{
     BigWeekMonday = ''                   # 锚点：某个"大周"的周一，留空则自动取本周
     Salary       = 8000                  # 月薪（元，按到手算）
     OvertimeWarn = 2                     # 加班超过几小时开始变脸
-    QuipSeconds  = 50                    # 毒鸡汤自动换句间隔
     Opacity      = 0.95
     Topmost      = $true
     Compact      = $false
@@ -137,34 +136,6 @@ function Is-Workday([datetime]$day) {
     }
     return ($script:WorkDayList -contains $dow)
 }
-
-# ---------------------------------------------------------------- 毒鸡汤
-$Quips = @(
-    '上班是为了下班，下班是为了第二天有力气上班。',
-    '你以为自己有选择，其实只有上班和上班。',
-    '钱没有变多，但疲惫变得很实在。',
-    '今天的砖，比昨天烫手一点。',
-    '摸鱼一时爽，一直摸鱼一直爽（小声）。',
-    '领导画的饼，够撑一整个下午。',
-    '你不是困，你是对工作产生了生理性排斥。',
-    '进度条在走，说明时间没有白活。',
-    '工位是我家，摸鱼靠大家。',
-    '只要我足够努力，老板就能早日换新车。',
-    '加班是福报，所以我很幸福（假的）。',
-    '咖啡续的是命，不是精神。',
-    '离下班只剩一点点，但一点点也很难熬。',
-    '你已经赢了昨天——昨天你更晚下班。',
-    '键盘敲得响，锅也背得慌。',
-    '开会两小时，结论是下周再开一次。',
-    '成年人的崩溃，要等下班后再开始。',
-    '工资是精神损失费，到账就不算亏。',
-    '把今天熬过去，明天还得熬。',
-    '你不是没有梦想，你的梦想是不用上班。',
-    '深呼吸，然后继续假装很忙。',
-    '摸鱼数 +1，今日功德 -1。',
-    '别急，最难熬的是下午三点到五点。',
-    '你的努力不会被看见，但你的加班会被记住。'
-)
 
 # ---------------------------------------------------------------- 单实例
 $script:Headless = ($Snapshot -ne '' -or $SnapshotDir -ne '' -or $Test -or $Observe -gt 0)
@@ -272,18 +243,10 @@ if (-not $script:Headless) {
     <StackPanel Margin="16,12,16,14">
 
       <Grid>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBlock Name="Emoji" Text="😪" FontFamily="Segoe UI Emoji" FontSize="30" Foreground="#FFDCE6FA"
-                     VerticalAlignment="Center" Cursor="Hand"/>
-          <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
-            <TextBlock Name="Status" Text="加载中…" Foreground="#FFEAF1FF" FontSize="14"
-                       FontWeight="SemiBold" FontFamily="Microsoft YaHei UI"/>
-            <TextBlock Name="SubStatus" Text="上班进度条" Foreground="#FF8FA0C4" FontSize="11"
-                       FontFamily="Microsoft YaHei UI" Margin="0,2,0,0" MaxWidth="215"
-                       TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+        <TextBlock Name="SubStatus" Text="上班进度条" Foreground="#FF9FB0D0" FontSize="11.5"
+                   FontFamily="Microsoft YaHei UI" VerticalAlignment="Center" Margin="0,0,60,0"
+                   TextTrimming="CharacterEllipsis"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <Button Name="PinBtn" Content="📌" Width="24" Height="24" Padding="0" FontSize="11"
                   FontFamily="Segoe UI Emoji" Foreground="#FF9FB0D0" Cursor="Hand" ToolTip="置顶开关"/>
           <Button Name="CloseBtn" Content="✕" Width="24" Height="24" Padding="0" FontSize="11"
@@ -291,7 +254,7 @@ if (-not $script:Headless) {
         </StackPanel>
       </Grid>
 
-      <Grid Margin="0,12,0,0">
+      <Grid Margin="0,10,0,0">
         <TextBlock Name="Pct" Text="0%" Foreground="#FFFFFFFF" FontSize="38" FontWeight="Bold"
                    FontFamily="Segoe UI Semibold" VerticalAlignment="Center" Cursor="Hand"/>
         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -358,8 +321,9 @@ if (-not $script:Headless) {
       <TextBlock Name="WeekText" Text="本周进度 0%" Foreground="#FF8FA0C4" FontSize="11"
                  Margin="0,5,0,0" FontFamily="Microsoft YaHei UI" TextWrapping="Wrap"/>
 
-      <Border Name="QuipBox" Margin="0,12,0,0" CornerRadius="10" Background="#1AFFFFFF" Padding="10,7">
-        <TextBlock Name="Quip" Text="准备开工…" Foreground="#FFC9D6F2" FontSize="11.5"
+      <Border Name="CelebrateBox" Margin="0,10,0,0" CornerRadius="10" Background="#227FE3C0"
+              BorderBrush="#3D7FE3C0" BorderThickness="1" Padding="10,7" Visibility="Collapsed">
+        <TextBlock Name="Celebrate" Text="" Foreground="#FF9CF3D6" FontSize="11.5"
                    TextWrapping="Wrap" FontFamily="Microsoft YaHei UI"/>
       </Border>
 
@@ -378,10 +342,10 @@ $NameScope = [System.Windows.NameScope]::GetNameScope($Window)
 if (-not $NameScope) { throw '无法读取 XAML 名字作用域' }
 
 $Ui = @{}
-foreach ($n in @('Card', 'Emoji', 'Status', 'SubStatus', 'PinBtn', 'CloseBtn', 'Pct',
+foreach ($n in @('Card', 'SubStatus', 'PinBtn', 'CloseBtn', 'Pct',
                  'Countdown', 'CountdownLabel', 'TodayTrack', 'Ticks', 'LunchBand', 'TodayFill',
                  'Shine', 'StartLabel', 'Earned', 'EndLabel', 'WeekCaption', 'WeekTrack',
-                 'WeekFill', 'WeekText', 'QuipBox', 'Quip', 'Fish')) {
+                 'WeekFill', 'WeekText', 'CelebrateBox', 'Celebrate', 'Fish')) {
     $el = $NameScope.FindName($n)
     if (-not $el) { throw "XAML 中找不到元素: $n" }
     $Ui[$n] = $el
@@ -441,7 +405,15 @@ function Start-Shine {
 }
 
 # ---------------------------------------------------------------- 计算
-$script:State = [ordered]@{ QuipIndex = -1; Fish = 0; Fired = $false }
+$script:State = [ordered]@{ Fish = 0; Fired = $false }
+
+# 下班彩蛋文案（临时显示 8 秒后自动收起，不占常驻空间）
+$CelebrateLines = @(
+    '🎉 下班！工作明天继续，人生现在开机。',
+    '🏃 到点就走，是对明天最基本的尊重。',
+    '🌙 电脑一关，与工作无关。',
+    '🍜 今天的砖搬完了，剩下的明天再烫。'
+)
 
 function Get-DayWindow([datetime]$day) {
     $s = Parse-TimeText ([string]$Cfg.WorkStart) $day
@@ -583,11 +555,6 @@ $PhaseColor = [ordered]@{
     BEFORE = '8FA0C4'; MORNING = '42C6FF'; LUNCH = 'FFD166'; AFTERNOON = '9E8CFF'
     ALMOST = '7FE3C0'; DONE = '7FE3C0'; DEAD = 'FF5C7A'; REST = '2FB3A0'
 }
-# WPF 的 emoji 是单色字形，需要按阶段上色才看得见
-$PhaseEmojiColor = [ordered]@{
-    BEFORE = 'AEBEE0'; MORNING = '7FD8FF'; LUNCH = 'FFDE8A'; AFTERNOON = 'C3B4FF'
-    ALMOST = '9CF3D6'; DONE = '9CF3D6'; DEAD = 'FF8FA3'; REST = '7BE0CE'
-}
 
 function Format-Countdown([double]$sec) {
     if ($sec -lt 0) { $sec = 0 }
@@ -616,16 +583,14 @@ function Update-Ui {
     $weekW = $Ui.WeekTrack.ActualWidth
     if ($weekW -le 0) { $weekW = 296 }
 
-    $Ui.Emoji.Text = $PhaseFace[$phase]
-    Set-FgColor $Ui.Emoji $PhaseEmojiColor[$phase]
-    $Ui.Status.Text = $PhaseText[$phase]
     $weekdayNames = @('周日', '周一', '周二', '周三', '周四', '周五', '周六')
     $weekKind = ''
     if ($script:Alternating) { $weekKind = if ($s.IsBigWeek) { ' · 大周' } else { ' · 小周' } }
     $Ui.SubStatus.Text = ('{0} {1:MM-dd} · 班次 {2}-{3}{4}' -f `
         $weekdayNames[[int]$now.DayOfWeek], $now, ([string]$Cfg.WorkStart), ([string]$Cfg.WorkEnd), $weekKind)
-    $Ui.Card.ToolTip = ('到手月薪按 {0} 个工作日折算 · 每天 ¥{1:N2} · 每小时 ¥{2:N2} · 每秒 ¥{3:N4}' -f `
-        $s.MonthWorkdays, $s.DailyRate, $s.HourlyRate, $s.PerSec)
+    # 精简后不再显示表情与状态行，改为悬浮提示
+    $Ui.Card.ToolTip = ('{0} {1} · 到手月薪按 {2} 个工作日折算 · 每天 ¥{3:N2} · 每小时 ¥{4:N2} · 每秒 ¥{5:N4}' -f `
+        $PhaseFace[$phase], $PhaseText[$phase], $s.MonthWorkdays, $s.DailyRate, $s.HourlyRate, $s.PerSec)
 
     $Ui.Pct.Text = ('{0:N1}%' -f $s.Pct)
     Set-FgColor $Ui.Pct $PhaseColor[$phase]
@@ -684,27 +649,30 @@ function Update-Ui {
         $Ui.WeekText.Text = ('{0} · 下周{1} {2} 个工作日' -f $Ui.WeekText.Text, $(if ($s.NextWeekInfo.IsBig) { '大周' } else { '小周' }), $s.NextWeekInfo.Days)
     }
 
-    # 下班瞬间的庆祝
+    # 下班瞬间的庆祝（一次性显示，几秒后自动收起）
     if ($s.IsWorkday -and -not $script:State.Fired -and $s.Overtime -gt 0 -and $s.Overtime -lt 120) {
         $script:State.Fired = $true
-        $script:State.QuipIndex = -99
-        $Ui.Quip.Text = '🎉 下班！工作明天继续，人生现在开机。'
-        Set-FgColor $Ui.Quip '7FE3C0'
-        Bounce $Ui.Emoji
+        Show-Celebrate '🎉 下班！工作明天继续，人生现在开机。'
         try { [System.Media.SystemSounds]::Exclamation.Play() } catch { }
     }
 }
 
-function New-Quip {
-    if ($script:State.Fired) { return }
-    $n = $Quips.Count
-    $i = Get-Random -Minimum 0 -Maximum $n
-    $guard = 0
-    while ($i -eq $script:State.QuipIndex -and $guard -lt 8) { $i = Get-Random -Minimum 0 -Maximum $n; $guard++ }
-    $script:State.QuipIndex = $i
-    $Ui.Quip.Text = $Quips[$i]
-    Set-FgColor $Ui.Quip 'C9D6F2'
-    Bounce $Ui.Emoji
+function Show-Celebrate([string]$text) {
+    $Ui.Celebrate.Text = $text
+    $Ui.CelebrateBox.Visibility = [System.Windows.Visibility]::Visible
+    $Window.UpdateLayout()
+    Bounce $Ui.Pct
+    if (-not $script:CelebrateTimer) {
+        $script:CelebrateTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:CelebrateTimer.Interval = [TimeSpan]::FromSeconds(8)
+        $script:CelebrateTimer.Add_Tick({
+            $script:CelebrateTimer.Stop()
+            $Ui.CelebrateBox.Visibility = [System.Windows.Visibility]::Collapsed
+            $Window.UpdateLayout()
+        })
+    }
+    $script:CelebrateTimer.Stop()
+    $script:CelebrateTimer.Start()
 }
 
 function Add-Ticks {
@@ -750,8 +718,8 @@ function Invoke-Menu($action) {
             Apply-Compact
             Write-Config $Cfg
         }
-        'quip' { $script:State.Fired = $false; New-Quip }
         'opaque' { $Ui.Card.Opacity = 1; $Cfg.Opacity = 1; Write-Config $Cfg }
+        'celebrate' { Show-Celebrate (Get-Random -InputObject @($CelebrateLines)) }
         'edit' { Start-Process notepad.exe $CfgPath }
         'reset' {
             $Cfg.Left = -1; $Cfg.Top = -1; Write-Config $Cfg
@@ -764,7 +732,6 @@ function Invoke-Menu($action) {
 function Apply-Compact {
     $vis = if ($Cfg.Compact) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
     foreach ($name in @('WeekCaption', 'WeekTrack', 'Ticks', 'LunchBand')) { $Ui[$name].Visibility = $vis }
-    if ($Cfg.Compact) { $Ui.QuipBox.Visibility = [System.Windows.Visibility]::Collapsed } else { $Ui.QuipBox.Visibility = [System.Windows.Visibility]::Visible }
 }
 
 function Place-Default {
@@ -799,7 +766,6 @@ $Window.Add_MouseRightButtonDown({
     if ($Cfg.Compact) { $entries += , @('详细模式', 'compact') } else { $entries += , @('极简模式（只留进度条）', 'compact') }
     $flipLabel = if ($script:Alternating) { '切换大小周（本周改为{0}）' -f $(if (Test-BigWeek (Get-Now)) { '小周' } else { '大周' }) } else { '启用大小周' }
     $entries += , @($flipLabel, 'weekflip')
-    $entries += , @('换一句毒鸡汤', 'quip')
     $entries += , @('不透明', 'opaque')
     $entries += , @('打开配置文件', 'edit')
     $entries += , @('回到右下角', 'reset')
@@ -815,7 +781,6 @@ $Window.Add_MouseRightButtonDown({
     $menu.IsOpen = $true
 })
 
-$Ui.Emoji.Add_MouseLeftButtonDown({ New-Quip })
 $Ui.Pct.Add_MouseLeftButtonDown({
     $script:State.Fish++
     $Ui.Fish.Visibility = [System.Windows.Visibility]::Visible
@@ -834,7 +799,6 @@ $Window.Add_ContentRendered({
         Place-Default
     }
     $Window.UpdateLayout()
-    New-Quip
 })
 
 $Window.Add_Closed({
@@ -898,15 +862,10 @@ $script:Timer.Add_Tick({
 })
 $script:Timer.Start()
 
-$script:QuipTimer = New-Object System.Windows.Threading.DispatcherTimer
-$script:QuipTimer.Interval = [TimeSpan]::FromSeconds([math]::Max(10, [double]$Cfg.QuipSeconds))
-$script:QuipTimer.Add_Tick({ try { New-Quip } catch { } })
-$script:QuipTimer.Start()
-
 function Invoke-SelfTest {
     $Window.Show() | Out-Null
     $Window.UpdateLayout()
-    $steps = @('compact', 'compact', 'topmost', 'topmost', 'opaque', 'quip', 'reset')
+    $steps = @('compact', 'compact', 'topmost', 'topmost', 'opaque', 'celebrate', 'reset')
     # 大小周切换：验证两个方向都能正确翻转，且不会写盘
     $beforeBig = Test-BigWeek (Get-Now)
     try {
@@ -924,7 +883,7 @@ function Invoke-SelfTest {
         try { Invoke-Menu $s; Write-Host ("MENU OK   {0}" -f $s) }
         catch { Write-Host ("MENU FAIL {0} :: {1}" -f $s, $_.Exception.Message) }
     }
-    $handlers = @('Emoji', 'Pct')
+    $handlers = @('Pct')
     foreach ($h in $handlers) {
         try {
             $ev = [System.Windows.UIElement]::MouseLeftButtonDownEvent
@@ -955,10 +914,8 @@ if ($SnapshotDir -and $Case.Count -gt 0) {
         if (-not $when) { Write-Host ("跳过无法解析的时间: {0}" -f $entry); continue }
         $script:FakeNow = $when
         $script:State.Fired = $false
-        $script:State.QuipIndex = -1
         Update-Ui
         Add-Ticks
-        New-Quip
         $Window.UpdateLayout()
         $probe = Get-Stats $when
         Write-Host ('PROBE {0} date={1:yyyy-MM-dd ddd} pct={2:N1} week={3:N1} workedSec={4:N0} netSec={5:N0} weekDays={6} bigWeek={7} restStreak={8} earned={9:N2}' -f `
@@ -971,7 +928,6 @@ if ($SnapshotDir -and $Case.Count -gt 0) {
     $Window.UpdateLayout()
     Update-Ui
     Add-Ticks
-    New-Quip
     $Window.UpdateLayout()
     Save-Snapshot $Snapshot
     $Window.Close()
