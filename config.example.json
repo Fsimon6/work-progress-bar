@@ -1,0 +1,18 @@
+{
+    "WorkStart":  "09:00",
+    "WorkEnd":  "18:00",
+    "LunchStart":  "12:00",
+    "LunchEnd":  "13:30",
+    "WorkDays":  [ 1, 2, 3, 4, 5 ],
+    "BigWeekDays":  [ 1, 2, 3, 4, 5, 6 ],
+    "Schedule":  "alternating",
+    "BigWeekMonday":  "",
+    "Salary":  8000,
+    "OvertimeWarn":  2,
+    "QuipSeconds":  50,
+    "Opacity":  0.95,
+    "Topmost":  true,
+    "Compact":  false,
+    "Left":  -1,
+    "Top":  -1
+}

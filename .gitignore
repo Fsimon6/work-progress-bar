@@ -1,0 +1,17 @@
+# 个人排班与薪资，不要提交
+config.json
+
+# 调试产物
+shots/
+*.log
+WorkProgress-errors.log
+
+# Windows
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# 编辑器
+.vscode/
+.idea/
+*.tmp

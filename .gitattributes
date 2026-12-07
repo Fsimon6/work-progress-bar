@@ -1,0 +1,7 @@
+# PowerShell 脚本需要 UTF-8 BOM（Windows PowerShell 5.1 才不会把中文读成乱码）
+# BOM 是原始字节，git 原样保存；这里只固定换行符，不做编码转换
+*.ps1 text eol=crlf
+*.md text eol=lf
+*.json text eol=lf
+*.png binary
+*.gitattributes text eol=lf
