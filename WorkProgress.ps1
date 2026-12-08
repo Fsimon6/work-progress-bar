@@ -55,7 +55,13 @@ $script:Defaults = [ordered]@{
     BigWeekMonday = ''                   # 锚点：某个"大周"的周一，留空则自动取本周
     Salary       = 8000                  # 月薪（元，按到手算）
     OvertimeWarn = 2                     # 加班超过几小时开始变脸
-    Opacity      = 0.95
+    Theme        = 'glass'               # glass = 玻璃拟态；solid = 深色面板
+    GlassFrosted = $false                # 磨砂开关：true = 磨砂玻璃（模糊壁纸），false = 透明玻璃（看穿下层）
+    GlassBlur    = 14                    # 磨砂强度（1-24），仅磨砂开启时生效
+    GlassSat     = 1.55                  # 饱和度增益，玻璃拟态 玻璃靠提饱和保持通透
+    GlassTint    = '#4D0E1622'           # 玻璃上的冷色蒙层（ARGB，前两位是浓度）
+    BgOpacity    = 80                    # 界面透明度 0-100：100 = 纯透明，0 = 完全不透明
+    TextOpacity  = 0                     # 文字透明度 0-100，独立于界面（0 = 文字完全不透明）
     Topmost      = $true
     Compact      = $false
     Left         = -1
@@ -215,6 +221,162 @@ if (-not $script:Headless) {
 }
 
 # ---------------------------------------------------------------- 界面
+# 磨砂玻璃：把壁纸按 Windows 桌面填充方式映射到窗口矩形，裁出那一块再模糊。
+# 用壁纸文件而不是抓屏，是为了避免把窗口自己抓进背景（二次刷新会糊成平板色）。
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class GlassEngine
+{
+    static int Cl(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    public sealed class Result
+    {
+        public byte[] Pixels; public int Width; public int Height; public double Luminance;
+    }
+
+    static byte[] BoxPass(byte[] img, int w, int h, int r, bool horiz)
+    {
+        byte[] o = new byte[img.Length];
+        int n = horiz ? w : h;
+        int lines = horiz ? h : w;
+        int cnt = 2 * r + 1;
+        for (int line = 0; line < lines; line++)
+        {
+            int ab = 0, ag = 0, ar = 0, aa = 0;
+            for (int k = -r; k <= r; k++)
+            {
+                int p = Cl(k, 0, n - 1);
+                int idx = (horiz ? line * w + p : p * w + line) * 4;
+                ab += img[idx]; ag += img[idx + 1]; ar += img[idx + 2]; aa += img[idx + 3];
+            }
+            for (int j = 0; j < n; j++)
+            {
+                int oi = (horiz ? line * w + j : j * w + line) * 4;
+                o[oi] = (byte)(ab / cnt); o[oi + 1] = (byte)(ag / cnt);
+                o[oi + 2] = (byte)(ar / cnt); o[oi + 3] = (byte)(aa / cnt);
+                int rem = Cl(j - r, 0, n - 1), add = Cl(j + r + 1, 0, n - 1);
+                int ri = (horiz ? line * w + rem : rem * w + line) * 4;
+                int ai = (horiz ? line * w + add : add * w + line) * 4;
+                ab += img[ai] - img[ri]; ag += img[ai + 1] - img[ri + 1];
+                ar += img[ai + 2] - img[ri + 2]; aa += img[ai + 3] - img[ri + 3];
+            }
+        }
+        return o;
+    }
+
+    // src: 壁纸 Bgra32 像素；(wx,wy,ww,wh): 窗口在屏幕物理像素中的矩形
+    public static Result Render(byte[] src, int iw, int ih,
+        int sw, int sh, int wx, int wy, int ww, int wh, int style,
+        int blur, double sat, uint tint)
+    {
+        Result res = new Result(); res.Luminance = -1;
+        if (src == null || iw < 2 || ih < 2 || ww < 8 || wh < 8) return res;
+        if (blur < 0) blur = 0; if (blur > 24) blur = 24;
+
+        double scale = 1.0, offx = 0, offy = 0;
+        double sxr = 1.0, syr = 1.0;
+        if (style == 4) { sxr = (double)iw / sw; syr = (double)ih / sh; }
+        else if (style == 0)
+        {
+            offx = (sw - iw) / 2.0; offy = (sh - ih) / 2.0;
+        }
+        else
+        {
+            double a = (double)sw / iw, b = (double)sh / ih;
+            scale = (style == 6) ? Math.Min(a, b) : Math.Max(a, b);
+            double dw = iw * scale, dh = ih * scale;
+            offx = (sw - dw) / 2.0; offy = (sh - dh) / 2.0;
+            sxr = 1.0 / scale; syr = 1.0 / scale;
+        }
+
+        double fx = (wx - offx) * sxr, fy = (wy - offy) * syr;
+        double fw = ww * sxr, fh = wh * syr;
+        int x0 = Cl((int)Math.Floor(fx), 0, iw - 1), y0 = Cl((int)Math.Floor(fy), 0, ih - 1);
+        int x1 = Cl((int)Math.Ceiling(fx + fw), 0, iw), y1 = Cl((int)Math.Ceiling(fy + fh), 0, ih);
+        if (x1 <= x0 || y1 <= y0) return res;
+
+        int ow = Math.Min(ww, 900); int oh = Math.Min(wh, 900);
+        byte[] outBuf = new byte[ow * oh * 4];
+        double spanx = (double)(x1 - x0) / ow, spany = (double)(y1 - y0) / oh;
+        double total = 0;
+
+        for (int y = 0; y < oh; y++)
+        {
+            int syv = Cl(y0 + (int)(y * spany), 0, ih - 1);
+            for (int x = 0; x < ow; x++)
+            {
+                int sxv = Cl(x0 + (int)(x * spanx), 0, iw - 1);
+                int si = (syv * iw + sxv) * 4, oi = (y * ow + x) * 4;
+                outBuf[oi] = src[si]; outBuf[oi + 1] = src[si + 1];
+                outBuf[oi + 2] = src[si + 2]; outBuf[oi + 3] = 255;
+                total += 0.114 * src[si] + 0.587 * src[si + 1] + 0.299 * src[si + 2];
+            }
+        }
+        double lum = total / (ow * oh);
+        res.Width = ow; res.Height = oh; res.Luminance = lum;
+
+        // blur <= 0 表示不磨砂：保留清晰玻璃，只做蒙层与边缘折射
+        if (blur > 0)
+        {
+            // 三次盒式近似高斯，配合格降采样得到柔滑的磨砂
+            outBuf = BoxPass(outBuf, ow, oh, blur, true);
+            outBuf = BoxPass(outBuf, ow, oh, blur, false);
+            outBuf = BoxPass(outBuf, ow, oh, Math.Max(1, blur / 2), true);
+            outBuf = BoxPass(outBuf, ow, oh, Math.Max(1, blur / 2), false);
+        }
+
+        int ta = (int)((tint >> 24) & 0xFF), tr = (int)((tint >> 16) & 0xFF);
+        int tg = (int)((tint >> 8) & 0xFF), tb = (int)(tint & 0xFF);
+        // 壁纸偏亮时加深蒙层，保证白字可读
+        double boost = lum > 120 ? Math.Min(1.7, 1.0 + (lum - 120) / 130.0) : 1.0;
+        int alpha = Cl((int)(ta * boost), 0, 235);
+        double af = alpha / 255.0;
+
+        for (int y = 0; y < oh; y++)
+        {
+            for (int x = 0; x < ow; x++)
+            {
+                int i = (y * ow + x) * 4;
+                // 边缘折射：靠近边框时向内压缩取样并提亮，模拟有一定厚度的玻璃
+                double dx = Math.Min(x, ow - 1 - x);
+                double dy = Math.Min(y, oh - 1 - y);
+                double d = Math.Min(dx, dy);
+                double edge = 1.0;
+                double edgeGlow = 0;
+                double band = 7.0;
+                if (d < band)
+                {
+                    double k = 1.0 - d / band;
+                    edgeGlow = k * k * 58.0;
+                    edge = 1.0 + 0.06 * k * k;
+                }
+                double b0 = outBuf[i] * edge, g0 = outBuf[i + 1] * edge, r0 = outBuf[i + 2] * edge;
+                double avg = (b0 + g0 + r0) / 3.0;
+                if (sat != 1.0)
+                {
+                    b0 = Cl((int)(avg + (b0 - avg) * sat), 0, 255);
+                    g0 = Cl((int)(avg + (g0 - avg) * sat), 0, 255);
+                    r0 = Cl((int)(avg + (r0 - avg) * sat), 0, 255);
+                }
+                double u = (double)x / (ow - 1), v = (double)y / (oh - 1);
+                // 冷色蒙层 + 左上高光，模拟 玻璃拟态 玻璃的受光方向
+                double sheen = (1.0 - (u * 0.5 + v * 0.5));
+                sheen = sheen * sheen * 26.0;
+                double glow = edgeGlow;
+                outBuf[i]     = (byte)Cl((int)(b0 * (1 - af) + tb * af + sheen + glow), 0, 255);
+                outBuf[i + 1] = (byte)Cl((int)(g0 * (1 - af) + tg * af + sheen + glow), 0, 255);
+                outBuf[i + 2] = (byte)Cl((int)(r0 * (1 - af) + tr * af + sheen + glow), 0, 255);
+                outBuf[i + 3] = 255;
+            }
+        }
+        res.Pixels = outBuf;
+        return res;
+    }
+}
+'@ -Language CSharp
+
 [xml]$WindowXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -222,25 +384,45 @@ if (-not $script:Headless) {
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" ResizeMode="NoResize" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display" Topmost="True">
-  <Border Name="Card" CornerRadius="18" Margin="14" Opacity="0.95">
-    <Border.Background>
-      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#F6141A2C" Offset="0"/>
-        <GradientStop Color="#F61E1533" Offset="0.55"/>
-        <GradientStop Color="#F60D1A31" Offset="1"/>
-      </LinearGradientBrush>
-    </Border.Background>
+  <Border Name="Card" CornerRadius="18" Margin="14" Background="Transparent">
     <Border.BorderBrush>
-      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#5566E0FF" Offset="0"/>
-        <GradientStop Color="#33FFFFFF" Offset="1"/>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#80FFFFFF" Offset="0"/>
+        <GradientStop Color="#3AFFFFFF" Offset="0.35"/>
+        <GradientStop Color="#1FFFFFFF" Offset="0.7"/>
+        <GradientStop Color="#4DFFFFFF" Offset="1"/>
       </LinearGradientBrush>
     </Border.BorderBrush>
     <Border.BorderThickness>1</Border.BorderThickness>
     <Border.Effect>
       <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.5" Color="#FF000000"/>
     </Border.Effect>
-    <StackPanel Margin="16,12,16,14">
+    <Grid>
+      <!-- 背景层：承载玻璃位图或实色渐变，透明度独立于文字 -->
+      <Border Name="BgLayer" CornerRadius="17" IsHitTestVisible="False">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#F6141A2C" Offset="0"/>
+            <GradientStop Color="#F61E1533" Offset="0.55"/>
+            <GradientStop Color="#F60D1A31" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <!-- 玻璃内部：顶部镜面反光 + 底部沉色，模拟 玻璃拟态 的受光方向 -->
+        <Border Name="Gloss" CornerRadius="17" IsHitTestVisible="False">
+          <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0.3,1">
+              <GradientStop Color="#2EFFFFFF" Offset="0"/>
+              <GradientStop Color="#10FFFFFF" Offset="0.16"/>
+              <GradientStop Color="#00FFFFFF" Offset="0.42"/>
+              <GradientStop Color="#0A000000" Offset="0.78"/>
+              <GradientStop Color="#1C000000" Offset="1"/>
+            </LinearGradientBrush>
+          </Border.Background>
+        </Border>
+      </Border>
+      <StackPanel Name="Root" Margin="16,12,16,14">
+      <!-- 内容层：文字透明度独立控制，不随背景变淡 -->
+      <StackPanel Name="Content">
 
       <Grid>
         <TextBlock Name="SubStatus" Text="上班进度条" Foreground="#FF9FB0D0" FontSize="11.5"
@@ -329,7 +511,31 @@ if (-not $script:Headless) {
 
       <TextBlock Name="Fish" Text="🐟 本次摸鱼 0 次" Foreground="#FF6E7FA6" FontSize="10"
                  Margin="2,8,0,0" FontFamily="Microsoft YaHei UI" Visibility="Collapsed"/>
-    </StackPanel>
+      </StackPanel>
+
+      <!-- 透明度面板：始终不透明，否则调文字透明度时滑块自己会消失 -->
+      <StackPanel Name="OpacityPanel" Margin="0,8,0,0" Visibility="Collapsed">
+        <Grid Margin="0,2,0,0">
+          <TextBlock Name="BgOpacityLabel" Text="界面" Foreground="#FF8FA0C4" FontSize="10.5"
+                     VerticalAlignment="Center" FontFamily="Microsoft YaHei UI"/>
+          <TextBlock Name="BgOpacityValue" Text="60%" Foreground="#FFB9C8E8" FontSize="10.5"
+                     HorizontalAlignment="Right" FontFamily="Consolas"/>
+        </Grid>
+        <Slider Name="BgSlider" Minimum="0" Maximum="100" Value="60" Margin="0,2,0,0"
+                Height="16" IsSnapToTickEnabled="True" TickFrequency="5"
+                Foreground="#FF42C6FF" Cursor="Hand"/>
+        <Grid Margin="0,6,0,0">
+          <TextBlock Text="文字" Foreground="#FF8FA0C4" FontSize="10.5"
+                     VerticalAlignment="Center" FontFamily="Microsoft YaHei UI"/>
+          <TextBlock Name="TextOpacityValue" Text="0%" Foreground="#FFB9C8E8" FontSize="10.5"
+                     HorizontalAlignment="Right" FontFamily="Consolas"/>
+        </Grid>
+        <Slider Name="TextSlider" Minimum="0" Maximum="100" Value="0" Margin="0,2,0,0"
+                Height="16" IsSnapToTickEnabled="True" TickFrequency="5"
+                Foreground="#FFFFD166" Cursor="Hand"/>
+      </StackPanel>
+      </StackPanel>
+    </Grid>
   </Border>
 </Window>
 '@
@@ -342,7 +548,8 @@ $NameScope = [System.Windows.NameScope]::GetNameScope($Window)
 if (-not $NameScope) { throw '无法读取 XAML 名字作用域' }
 
 $Ui = @{}
-foreach ($n in @('Card', 'SubStatus', 'PinBtn', 'CloseBtn', 'Pct',
+foreach ($n in @('Card', 'BgLayer', 'Content', 'OpacityPanel', 'BgSlider', 'TextSlider',
+                 'BgOpacityValue', 'TextOpacityValue', 'SubStatus', 'PinBtn', 'CloseBtn', 'Pct',
                  'Countdown', 'CountdownLabel', 'TodayTrack', 'Ticks', 'LunchBand', 'TodayFill',
                  'Shine', 'StartLabel', 'Earned', 'EndLabel', 'WeekCaption', 'WeekTrack',
                  'WeekFill', 'WeekText', 'CelebrateBox', 'Celebrate', 'Fish')) {
@@ -355,6 +562,176 @@ function Set-FgColor($element, [string]$hex) {
     $color = [System.Windows.Media.ColorConverter]::ConvertFromString('#FF' + $hex)
     $element.Foreground = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]$color)
 }
+
+# ---------------------------------------------------------------- 毛玻璃
+$script:SolidBackground = $Ui.BgLayer.Background
+$script:WallPx = $null      # 壁纸 BGRA32 像素
+$script:WallSize = @(0, 0)
+$script:GlassFail = ''
+
+function Get-WallpaperInfo {
+    $path = ''
+    $style = 10
+    try {
+        $path = [string](Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name Wallpaper -ErrorAction Stop).Wallpaper
+        $s = [string](Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -ErrorAction SilentlyContinue).WallpaperStyle
+        if ($s -match '^\d+$') { $style = [int]$s }
+    } catch { }
+    return [ordered]@{ Path = $path; Style = $style }
+}
+
+function Load-WallpaperPixels {
+    $info = Get-WallpaperInfo
+    if (-not $info.Path -or -not (Test-Path -LiteralPath $info.Path)) { $script:GlassFail = '找不到壁纸文件'; return $info }
+    try {
+        $img = New-Object System.Windows.Media.Imaging.BitmapImage
+        $img.BeginInit()
+        $img.UriSource = New-Object System.Uri($info.Path, [System.UriKind]::Absolute)
+        $img.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $img.CreateOptions = [System.Windows.Media.Imaging.BitmapCreateOptions]::IgnoreImageCache
+        # 限制解码尺寸，避免大图吃内存；2560 足够覆盖常见单屏
+        $img.DecodePixelWidth = 2560
+        $img.EndInit()
+        $fmt = [System.Windows.Media.PixelFormats]::Bgra32
+        $stride = [int]$img.PixelWidth * 4
+        $buf = New-Object 'byte[]' ($stride * [int]$img.PixelHeight)
+        $img.CopyPixels($buf, $stride, 0)
+        $script:WallPx = $buf
+        $script:WallSize = @([int]$img.PixelWidth, [int]$img.PixelHeight)
+        $script:GlassFail = ''
+    } catch {
+        $script:WallPx = $null
+        $script:GlassFail = "壁纸解码失败: $($_.Exception.Message)"
+    }
+    return $info
+}
+
+# 透明玻璃用的一层极淡色调：颜色取自 GlassTint，浓度固定，最终可见度交给 BgLayer.Opacity
+function Get-ClearTintBrush {
+    $hex = ([string]$Cfg.GlassTint).Replace('#','')
+    if ($hex.Length -lt 8) { $hex = 'FF' + $hex }
+    $rgb = $hex.Substring(2)
+    $color = [System.Windows.Media.ColorConverter]::ConvertFromString('#F0' + $rgb)
+    return New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]$color)
+}
+
+function Update-Glass {
+    if ([string]$Cfg.Theme -ne 'glass') { $Ui.BgLayer.Background = $script:SolidBackground; return $false }
+    # 透明玻璃：不抓屏也不映射壁纸，只留一层薄色调。
+    # 分层窗口的透明像素由 DWM 直接合成下层内容，所以能真正看穿到任何界面，零闪烁零开销。
+    if (-not [bool]$Cfg.GlassFrosted) {
+        $Ui.BgLayer.Background = Get-ClearTintBrush
+        $script:GlassMode = 'clear'
+        $script:GlassOk = $true
+        return $true
+    }
+    try {
+        $card = $Ui.Card
+        if ($card.ActualWidth -lt 8 -or $card.ActualHeight -lt 8) { return $false }
+        $dpi = [System.Windows.Media.VisualTreeHelper]::GetDpi($Window)
+        $sx = [double]$dpi.DpiScaleX
+        $sy = [double]$dpi.DpiScaleY
+        # PointToScreen 返回物理像素；ActualWidth/Height 是 DIP，需按缩放换算
+        $origin = $card.PointToScreen([System.Windows.Point]::new(0, 0))
+        $wx = [int][math]::Round($origin.X)
+        $wy = [int][math]::Round($origin.Y)
+        $ww = [int][math]::Round($card.ActualWidth * $sx)
+        $wh = [int][math]::Round($card.ActualHeight * $sy)
+        if ($ww -lt 8 -or $wh -lt 8) { return $false }
+        $tint = [Convert]::ToUInt32(([string]$Cfg.GlassTint).Replace('#',''), 16)
+        # 磨砂玻璃：Win10 的分层窗口不支持"排除于屏幕抓取"，抓屏又必然闪烁，
+        # 所以这里用壁纸做模糊源 —— 视觉上与真磨砂几乎一致，且完全不闪。
+        if (-not $script:WallPx) { $Ui.BgLayer.Background = Get-ClearTintBrush; $script:GlassMode = 'clear'; return $true }
+        $blur = [int]$Cfg.GlassBlur
+        $res = [GlassEngine]::Render($script:WallPx, $script:WallSize[0], $script:WallSize[1],
+            [int]($script:ScreenSize[0] * $sx), [int]($script:ScreenSize[1] * $sy),
+            $wx, $wy, $ww, $wh, $script:WallStyle, $blur, [double]$Cfg.GlassSat, $tint)
+        $script:GlassMode = 'frosted'
+        if (-not $res -or -not $res.Pixels -or $res.Width -lt 2) { return $false }
+        $ow = [int]$res.Width; $oh = [int]$res.Height
+        $pixelFormat = [System.Windows.Media.PixelFormats]::Bgra32
+        $wb = New-Object System.Windows.Media.Imaging.WriteableBitmap -ArgumentList $ow, $oh, 96.0, 96.0, $pixelFormat, $null
+        $rect = New-Object System.Windows.Int32Rect -ArgumentList 0, 0, $ow, $oh
+        $stride = $ow * 4
+        $wb.WritePixels($rect, $res.Pixels, $stride, 0)
+        $brush = New-Object System.Windows.Media.ImageBrush($wb)
+        $brush.Stretch = [System.Windows.Media.Stretch]::Fill
+        $Ui.BgLayer.Background = $brush
+        $script:GlassLum = [double]$res.Luminance
+        $script:GlassOk = $true
+        return $true
+    } catch {
+        $script:GlassFail = $_.Exception.Message
+        $script:GlassOk = $false
+        $Ui.BgLayer.Background = $script:SolidBackground
+        return $false
+    }
+}
+
+# 窗口移动 / 缩放后需要重新抓一块；防抖避免拖动过程反复计算
+$script:GlassTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:GlassTimer.Interval = [TimeSpan]::FromMilliseconds(80)
+$script:GlassTimer.Add_Tick({
+    $script:GlassTimer.Stop()
+    try { Update-Glass | Out-Null } catch { }
+})
+
+function Request-Glass {
+    if ([string]$Cfg.Theme -ne 'glass') { return }
+    $script:GlassTimer.Stop()
+    $script:GlassTimer.Start()
+}
+
+# 透明度只改 WPF 合成层的 Opacity，不重算像素，所以拖滑块很轻
+function Apply-Opacity {
+    $bgT = [double]$Cfg.BgOpacity / 100.0            # 0 = 不透明，1 = 纯透明
+    $txT = [double]$Cfg.TextOpacity / 100.0
+    $Ui.BgLayer.Opacity = [math]::Round(1.0 - $bgT, 3)
+    $Ui.Content.Opacity = [math]::Round(1.0 - $txT, 3)
+    $Ui.BgOpacityValue.Text = ('{0}%' -f [int]$Cfg.BgOpacity)
+    $Ui.TextOpacityValue.Text = ('{0}%' -f [int]$Cfg.TextOpacity)
+}
+
+# 滑块拖动：Value 变化即生效；松手才写盘，避免疯狂 IO
+$script:OpacitySaveTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:OpacitySaveTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+$script:OpacitySaveTimer.Add_Tick({
+    $script:OpacitySaveTimer.Stop()
+    Write-Config $Cfg
+})
+
+# 初始化赋值时不要触发写盘
+$script:SuppressOpacityEvent = $true
+
+$Ui.BgSlider.Add_ValueChanged({
+    if ($script:SuppressOpacityEvent) { return }
+    $Cfg.BgOpacity = [int][math]::Round([double]$Ui.BgSlider.Value)
+    Apply-Opacity
+    $script:OpacitySaveTimer.Stop()
+    $script:OpacitySaveTimer.Start()
+})
+$Ui.TextSlider.Add_ValueChanged({
+    if ($script:SuppressOpacityEvent) { return }
+    $Cfg.TextOpacity = [int][math]::Round([double]$Ui.TextSlider.Value)
+    Apply-Opacity
+    $script:OpacitySaveTimer.Stop()
+    $script:OpacitySaveTimer.Start()
+})
+
+# 把配置值灌进滑块（此时事件被抑制）
+function Sync-OpacityControls {
+    $script:SuppressOpacityEvent = $true
+    $Ui.BgSlider.Value = [double]$Cfg.BgOpacity
+    $Ui.TextSlider.Value = [double]$Cfg.TextOpacity
+    Apply-Opacity
+    $script:SuppressOpacityEvent = $false
+}
+
+$script:WallInfo = Load-WallpaperPixels
+$script:WallStyle = [int]$script:WallInfo.Style
+$script:ScreenSize = @([System.Windows.SystemParameters]::PrimaryScreenWidth, [System.Windows.SystemParameters]::PrimaryScreenHeight)
+$script:GlassLum = -1
+$script:GlassOk = $false
 
 function Animate-Width($target, $to) {
     if ($script:NoAnim) { $target.Width = $to; return }
@@ -718,7 +1095,35 @@ function Invoke-Menu($action) {
             Apply-Compact
             Write-Config $Cfg
         }
-        'opaque' { $Ui.Card.Opacity = 1; $Cfg.Opacity = 1; Write-Config $Cfg }
+        'frostedflip' {
+            $Cfg.GlassFrosted = -not [bool]$Cfg.GlassFrosted
+            Write-Config $Cfg
+            Update-Glass | Out-Null
+        }
+        'opacitypanel' {
+            if ($Ui.OpacityPanel.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $Ui.OpacityPanel.Visibility = [System.Windows.Visibility]::Collapsed
+            } else {
+                $Ui.BgSlider.Value = [double]$Cfg.BgOpacity
+                $Ui.TextSlider.Value = [double]$Cfg.TextOpacity
+                $Ui.OpacityPanel.Visibility = [System.Windows.Visibility]::Visible
+            }
+            $Window.UpdateLayout()
+            Request-Glass
+        }
+        'opacityreset' {
+            $Cfg.BgOpacity = 60; $Cfg.TextOpacity = 0
+            $Ui.BgSlider.Value = 60; $Ui.TextSlider.Value = 0
+            Apply-Opacity
+            Write-Config $Cfg
+        }
+        'themeflip' {
+            $Cfg.Theme = if ([string]$Cfg.Theme -eq 'glass') { 'solid' } else { 'glass' }
+            Write-Config $Cfg
+            if ([string]$Cfg.Theme -eq 'solid') { $Ui.BgLayer.Background = $script:SolidBackground }
+            else { Update-Glass | Out-Null }
+            $Window.UpdateLayout()
+        }
         'celebrate' { Show-Celebrate (Get-Random -InputObject @($CelebrateLines)) }
         'edit' { Start-Process notepad.exe $CfgPath }
         'reset' {
@@ -766,7 +1171,15 @@ $Window.Add_MouseRightButtonDown({
     if ($Cfg.Compact) { $entries += , @('详细模式', 'compact') } else { $entries += , @('极简模式（只留进度条）', 'compact') }
     $flipLabel = if ($script:Alternating) { '切换大小周（本周改为{0}）' -f $(if (Test-BigWeek (Get-Now)) { '小周' } else { '大周' }) } else { '启用大小周' }
     $entries += , @($flipLabel, 'weekflip')
-    $entries += , @('不透明', 'opaque')
+    $themeLabel = if ([string]$Cfg.Theme -eq 'glass') { '换成实色面板' } else { '换成毛玻璃' }
+    $entries += , @($themeLabel, 'themeflip')
+    if ([string]$Cfg.Theme -eq 'glass') {
+        $frostedLabel = if ([bool]$Cfg.GlassFrosted) { '关闭磨砂（清晰玻璃）' } else { '开启磨砂' }
+        $entries += , @($frostedLabel, 'frostedflip')
+    }
+    $panelLabel = if ($Ui.OpacityPanel.Visibility -eq [System.Windows.Visibility]::Visible) { '收起透明度面板' } else { '透明度面板（滑杆调节）' }
+    $entries += , @($panelLabel, 'opacitypanel')
+    $entries += , @('透明度恢复默认', 'opacityreset')
     $entries += , @('打开配置文件', 'edit')
     $entries += , @('回到右下角', 'reset')
     $entries += , @('退出', 'quit')
@@ -778,7 +1191,9 @@ $Window.Add_MouseRightButtonDown({
         $menu.Items.Add($mi) | Out-Null
     }
     $menu.PlacementTarget = $Window
-    $menu.IsOpen = $true
+    # 供 -Test 校验菜单结构；无界面模式不真的弹出
+    $script:LastMenu = $menu
+    if (-not $script:Headless) { $menu.IsOpen = $true }
 })
 
 $Ui.Pct.Add_MouseLeftButtonDown({
@@ -799,7 +1214,13 @@ $Window.Add_ContentRendered({
         Place-Default
     }
     $Window.UpdateLayout()
+    # 首次上玻璃：此时才有 ActualWidth 与屏幕坐标
+    Update-Glass | Out-Null
+    if (-not $script:GlassOk -and $script:GlassFail) { Write-Host ("毛玻璃不可用，已回退实色面板：" + $script:GlassFail) }
 })
+
+$Window.Add_LocationChanged({ Request-Glass })
+$Window.Add_SizeChanged({ Request-Glass })
 
 $Window.Add_Closed({
     if ([double]$Window.Left -gt -32000) {
@@ -828,13 +1249,13 @@ function Save-Snapshot([string]$path) {
 
 # ---------------------------------------------------------------- 启动
 $script:Tick = 0
-$Ui.Card.Opacity = [double]$Cfg.Opacity
 $Window.Topmost = [bool]$Cfg.Topmost
 foreach ($b in @($Ui.CloseBtn, $Ui.PinBtn)) {
     $b.Background = [System.Windows.Media.Brushes]::Transparent
     $b.BorderThickness = New-Object System.Windows.Thickness -ArgumentList 0
 }
 Apply-Compact
+Sync-OpacityControls
 
 $script:App = [System.Windows.Application]::Current
 if (-not $script:App) {
@@ -865,7 +1286,19 @@ $script:Timer.Start()
 function Invoke-SelfTest {
     $Window.Show() | Out-Null
     $Window.UpdateLayout()
-    $steps = @('compact', 'compact', 'topmost', 'topmost', 'opaque', 'celebrate', 'reset')
+    $steps = @('compact', 'compact', 'topmost', 'topmost', 'celebrate', 'themeflip', 'themeflip',
+               'frostedflip', 'frostedflip', 'opacitypanel', 'opacitypanel', 'opacityreset', 'reset')
+    # 滑块：透明度只改合成层，不重算像素
+    $Ui.BgSlider.Value = 90
+    Write-Host ('SLIDER bg=90 -> BgLayer.Opacity={0} cfg.BgOpacity={1}' -f $Ui.BgLayer.Opacity, $Cfg.BgOpacity)
+    $Ui.TextSlider.Value = 40
+    Write-Host ('SLIDER text=40 -> Content.Opacity={0} cfg.TextOpacity={1}' -f $Ui.Content.Opacity, $Cfg.TextOpacity)
+    $Ui.BgSlider.Value = 0
+    Write-Host ('SLIDER bg=0 -> BgLayer.Opacity={0}（应为 1，完全不透明）' -f $Ui.BgLayer.Opacity)
+    Invoke-Menu 'frostedflip'
+    Write-Host ('FROSTED off -> cfg.GlassFrosted={0}' -f $Cfg.GlassFrosted)
+    Invoke-Menu 'frostedflip'
+    Write-Host ('FROSTED on  -> cfg.GlassFrosted={0}' -f $Cfg.GlassFrosted)
     # 大小周切换：验证两个方向都能正确翻转，且不会写盘
     $beforeBig = Test-BigWeek (Get-Now)
     try {
@@ -897,6 +1330,31 @@ function Invoke-SelfTest {
     }
     try { Add-Ticks; Write-Host 'TICKS OK' } catch { Write-Host ("TICKS FAIL :: {0}" -f $_.Exception.Message) }
     try { Update-Ui; Write-Host 'RENDER OK' } catch { Write-Host ("RENDER FAIL :: {0}" -f $_.Exception.Message) }
+    # 右键菜单构建：验证透明度面板项与磨砂项真的能生成
+    try {
+        $ev = [System.Windows.UIElement]::MouseRightButtonDownEvent
+        $device = [System.Windows.Input.Mouse]::PrimaryDevice
+        $mbArgs = New-Object System.Windows.Input.MouseButtonEventArgs($device, 1, [System.Windows.Input.MouseButton]::Right)
+        $mbArgs.RoutedEvent = $ev
+        $mbArgs.Source = $Ui.Card
+        $Window.RaiseEvent($mbArgs)
+        $built = $script:LastMenu
+        if (-not $built) { Write-Host 'MENU BUILD FAIL :: 未生成 ContextMenu' }
+        else {
+            $names = @()
+            foreach ($it in $built.Items) { $names += [string]$it.Header }
+            Write-Host ('MENU BUILD OK :: ' + ($names -join ' | '))
+            $tags = @()
+            foreach ($it in $built.Items) { $tags += [string]$it.Tag }
+            $need = @('opacitypanel', 'opacityreset', 'frostedflip', 'themeflip')
+            $missing = $need | Where-Object { $tags -notcontains $_ }
+            if ($missing) { Write-Host ('  MENU BUILD FAIL :: 缺少动作 ' + ($missing -join ',')) }
+            else { Write-Host '  MENU BUILD OK :: 透明度面板 / 恢复默认 / 磨砂 / 主题 四项俱在' }
+            # 面板项不应再有子菜单（旧的透明度子菜单已废弃）
+            $op = $built.Items | Where-Object { [string]$_.Tag -eq 'opacitypanel' } | Select-Object -First 1
+            if ($op -and $op.Items.Count -gt 0) { Write-Host '  MENU BUILD FAIL :: opacitypanel 仍有子菜单' }
+        }
+    } catch { Write-Host ('MENU BUILD FAIL :: ' + $_.Exception.Message) }
     $Window.Close()
 }
 
@@ -917,6 +1375,8 @@ if ($SnapshotDir -and $Case.Count -gt 0) {
         Update-Ui
         Add-Ticks
         $Window.UpdateLayout()
+        Update-Glass | Out-Null
+        $Window.UpdateLayout()
         $probe = Get-Stats $when
         Write-Host ('PROBE {0} date={1:yyyy-MM-dd ddd} pct={2:N1} week={3:N1} workedSec={4:N0} netSec={5:N0} weekDays={6} bigWeek={7} restStreak={8} earned={9:N2}' -f `
             $label, $when, $probe.Pct, $probe.WeekPct, $probe.Worked, $probe.NetSec, $probe.WeekDays, $probe.IsBigWeek, $probe.RestStreak, $probe.Earned)
@@ -928,6 +1388,7 @@ if ($SnapshotDir -and $Case.Count -gt 0) {
     $Window.UpdateLayout()
     Update-Ui
     Add-Ticks
+    Update-Glass | Out-Null
     $Window.UpdateLayout()
     Save-Snapshot $Snapshot
     $Window.Close()
@@ -940,6 +1401,10 @@ if ($SnapshotDir -and $Case.Count -gt 0) {
         $o = Get-Stats (Get-Now)
         Write-Host ('OBSERVE date={0:yyyy-MM-dd ddd} pct={1:N1} week={2:N1} netSec={3:N0} workedSec={4:N0} weekDays={5} bigWeek={6} earned={7}' -f `
             (Get-Now), $o.Pct, $o.WeekPct, $o.NetSec, $o.Worked, $o.WeekDays, $o.IsBigWeek, $o.Earned)
+        # 玻璃诊断：clear = 真透明（可看穿下层窗口）；frosted = 磨砂；solid = 实色
+        Write-Host ('GLASS mode={0} ok={1} bgOpacity={2}% textOpacity={3}% BgLayer.Opacity={4} Content.Opacity={5} fail={6}' -f `
+            $script:GlassMode, $script:GlassOk, $Cfg.BgOpacity, $Cfg.TextOpacity, `
+            $Ui.BgLayer.Opacity, $Ui.Content.Opacity, $script:GlassFail)
         $Window.Close()
     })
     $script:Watchdog.Start()
