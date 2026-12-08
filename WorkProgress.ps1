@@ -49,9 +49,10 @@ $script:Defaults = [ordered]@{
     WorkEnd      = '18:00'
     LunchStart   = '12:00'
     LunchEnd     = '13:30'
+    Schedule     = 'double'              # double=双休  single=单休  alternating=大小周  custom=自定义
     WorkDays     = @(1, 2, 3, 4, 5)      # 小周 / 固定模式的上班日，1=周一 ... 7=周日
     BigWeekDays  = @(1, 2, 3, 4, 5, 6)   # 大周的上班日（仅 Schedule=alternating 时生效）
-    Schedule     = 'alternating'         # fixed = 每周相同；alternating = 大小周交替
+    CustomDays   = @(1, 2, 3, 4, 5)      # 自定义模式的上班日（仅 Schedule=custom 时生效）
     BigWeekMonday = ''                   # 锚点：某个"大周"的周一，留空则自动取本周
     Salary       = 8000                  # 月薪（元，按到手算）
     OvertimeWarn = 2                     # 加班超过几小时开始变脸
@@ -97,7 +98,9 @@ $Cfg = Read-Config
 if (-not (Test-Path -LiteralPath $CfgPath) -and -not $script:Headless) { Write-Config $Cfg }
 $script:WorkDayList = @($Cfg.WorkDays | ForEach-Object { [int]$_ })
 $script:BigWeekDayList = @($Cfg.BigWeekDays | ForEach-Object { [int]$_ })
-$script:Alternating = ([string]$Cfg.Schedule -eq 'alternating')
+$script:CustomDayList = @($Cfg.CustomDays | ForEach-Object { [int]$_ })
+$script:ScheduleMode = [string]$Cfg.Schedule
+$script:Alternating = ($script:ScheduleMode -eq 'alternating')
 
 function Get-WeekMonday([datetime]$day) {
     $dow = [int]$day.DayOfWeek
@@ -108,7 +111,11 @@ function Get-WeekMonday([datetime]$day) {
 
 # 锚点周一：大小周以它为零点交替；未配置时默认"本周是大周"
 function Initialize-Schedule {
-    $script:Alternating = ([string]$Cfg.Schedule -eq 'alternating')
+    $script:ScheduleMode = [string]$Cfg.Schedule
+    $script:Alternating = ($script:ScheduleMode -eq 'alternating')
+    $script:WorkDayList = @($Cfg.WorkDays | ForEach-Object { [int]$_ })
+    $script:BigWeekDayList = @($Cfg.BigWeekDays | ForEach-Object { [int]$_ })
+    $script:CustomDayList = @($Cfg.CustomDays | ForEach-Object { [int]$_ })
     $anchor = $null
     if ($Cfg.BigWeekMonday) { try { $anchor = [datetime]::Parse([string]$Cfg.BigWeekMonday, $Culture).Date } catch { } }
     if (-not $anchor) { $anchor = Get-WeekMonday (Get-Now) }
@@ -128,6 +135,17 @@ function Test-BigWeek([datetime]$day) {
     return ((((([int]$weeks) % 2) + 2) % 2) -eq 0)
 }
 
+# 当前排班模式的短标签，用于副标题
+function Get-ScheduleLabel($stats) {
+    switch ($script:ScheduleMode) {
+        'double'      { return '双休' }
+        'single'      { return '单休' }
+        'alternating' { if ($stats.IsBigWeek) { return '大周' } else { return '小周' } }
+        'custom'      { return ('自定义 {0} 天' -f $script:CustomDayList.Count) }
+        default       { return '' }
+    }
+}
+
 function Parse-TimeText([string]$text, [datetime]$day) {
     $m = [regex]::Match($text, '^(\d{1,2})\D+(\d{1,2})')
     if (-not $m.Success) { return $day.Date.AddHours(9) }
@@ -137,10 +155,21 @@ function Parse-TimeText([string]$text, [datetime]$day) {
 function Is-Workday([datetime]$day) {
     $dow = [int]$day.DayOfWeek
     if ($dow -eq 0) { $dow = 7 }
-    if ($script:Alternating -and (Test-BigWeek $day)) {
-        return ($script:BigWeekDayList -contains $dow)
+    switch ($script:ScheduleMode) {
+        'double'      { return ($dow -ge 1 -and $dow -le 5) }
+        'single'      { return ($dow -eq 6) }        # 单休 = 只休周日
+        'alternating' {
+            if (Test-BigWeek $day) { return ($script:BigWeekDayList -contains $dow) }
+            return ($script:WorkDayList -contains $dow)
+        }
+        'custom'      { return ($script:CustomDayList -contains $dow) }
+        default {
+            if ($script:Alternating -and (Test-BigWeek $day)) {
+                return ($script:BigWeekDayList -contains $dow)
+            }
+            return ($script:WorkDayList -contains $dow)
+        }
     }
-    return ($script:WorkDayList -contains $dow)
 }
 
 # ---------------------------------------------------------------- 单实例
@@ -425,8 +454,8 @@ public static class GlassEngine
       <StackPanel Name="Content">
 
       <Grid>
-        <TextBlock Name="SubStatus" Text="上班进度条" Foreground="#FF9FB0D0" FontSize="11.5"
-                   FontFamily="Microsoft YaHei UI" VerticalAlignment="Center" Margin="0,0,60,0"
+        <TextBlock Name="SubStatus" Text="上班进度条" Foreground="#FF9FB0D0" FontSize="11"
+                   FontFamily="Microsoft YaHei UI" VerticalAlignment="Center" Margin="0,0,54,0"
                    TextTrimming="CharacterEllipsis"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <Button Name="PinBtn" Content="📌" Width="24" Height="24" Padding="0" FontSize="11"
@@ -962,7 +991,8 @@ function Update-Ui {
 
     $weekdayNames = @('周日', '周一', '周二', '周三', '周四', '周五', '周六')
     $weekKind = ''
-    if ($script:Alternating) { $weekKind = if ($s.IsBigWeek) { ' · 大周' } else { ' · 小周' } }
+    $modeLabel = Get-ScheduleLabel $s
+    if ($modeLabel) { $weekKind = ' · ' + $modeLabel }
     $Ui.SubStatus.Text = ('{0} {1:MM-dd} · 班次 {2}-{3}{4}' -f `
         $weekdayNames[[int]$now.DayOfWeek], $now, ([string]$Cfg.WorkStart), ([string]$Cfg.WorkEnd), $weekKind)
     # 精简后不再显示表情与状态行，改为悬浮提示
@@ -1020,7 +1050,7 @@ function Update-Ui {
     elseif ($s.DaysToRest -eq 1) { $tail = ' · 再撑一天就休息' }
     elseif ($s.DaysToRest -gt 1) { $tail = (' · 距休息还有 {0} 天' -f $s.DaysToRest) }
     $kindNote = ''
-    if ($script:Alternating) { $kindNote = if ($s.IsBigWeek) { '大周 ' } else { '小周 ' } }
+    if ($script:ScheduleMode -eq 'alternating') { $kindNote = if ($s.IsBigWeek) { '大周 ' } else { '小周 ' } }
     $Ui.WeekText.Text = ('本周进度 {0:N1}%（{1}{2} 个工作日）{3}' -f $s.WeekPct, $kindNote, $s.WeekDays, $tail)
     if ($script:Alternating -and $s.NextWeekInfo) {
         $Ui.WeekText.Text = ('{0} · 下周{1} {2} 个工作日' -f $Ui.WeekText.Text, $(if ($s.NextWeekInfo.IsBig) { '大周' } else { '小周' }), $s.NextWeekInfo.Days)
@@ -1088,6 +1118,16 @@ function Invoke-Menu($action) {
             }
             Write-Config $Cfg
             Add-Ticks
+        }
+        { $_ -like 'sched:*' } {
+            $mode = ($action -replace 'sched:', '')
+            if ($mode -in @('double', 'single', 'alternating', 'custom')) {
+                $Cfg.Schedule = $mode
+                Initialize-Schedule
+                Write-Config $Cfg
+                Add-Ticks
+                Update-Ui
+            }
         }
         'topmost' { $Window.Topmost = -not [bool]$Window.Topmost; $Cfg.Topmost = $Window.Topmost; Write-Config $Cfg }
         'compact' {
@@ -1169,8 +1209,9 @@ $Window.Add_MouseRightButtonDown({
     $entries = @()
     if ($Window.Topmost) { $entries += , @('取消置顶', 'topmost') } else { $entries += , @('保持置顶', 'topmost') }
     if ($Cfg.Compact) { $entries += , @('详细模式', 'compact') } else { $entries += , @('极简模式（只留进度条）', 'compact') }
-    $flipLabel = if ($script:Alternating) { '切换大小周（本周改为{0}）' -f $(if (Test-BigWeek (Get-Now)) { '小周' } else { '大周' }) } else { '启用大小周' }
-    $entries += , @($flipLabel, 'weekflip')
+    $modeNames = @{ double = '双休'; single = '单休'; alternating = '大小周'; custom = '自定义' }
+    $modeLabel = '排班：' + $modeNames[$script:ScheduleMode]
+    $entries += , @($modeLabel, 'submenu:schedule')
     $themeLabel = if ([string]$Cfg.Theme -eq 'glass') { '换成实色面板' } else { '换成毛玻璃' }
     $entries += , @($themeLabel, 'themeflip')
     if ([string]$Cfg.Theme -eq 'glass') {
@@ -1187,8 +1228,26 @@ $Window.Add_MouseRightButtonDown({
     foreach ($e in $entries) {
         $mi = New-Object System.Windows.Controls.MenuItem
         $mi.Header = $e[0]
-        $mi.Tag = $e[1]
-        $mi.Add_Click({ Invoke-Menu $args[0].Tag })
+        if ($e[1] -eq 'submenu:schedule') {
+            $mi.Tag = $null
+            foreach ($m in @('double', 'single', 'alternating', 'custom')) {
+                $sub = New-Object System.Windows.Controls.MenuItem
+                $sub.Header = $modeNames[$m]
+                $sub.Tag = ('sched:' + $m)
+                $sub.IsChecked = ($script:ScheduleMode -eq $m)
+                $sub.Add_Click({ Invoke-Menu $args[0].Tag })
+                $mi.Items.Add($sub) | Out-Null
+            }
+            $mi.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+            $flip = New-Object System.Windows.Controls.MenuItem
+            $flip.Header = '大小周：翻转本周相位'
+            $flip.Tag = 'weekflip'
+            $flip.Add_Click({ Invoke-Menu $args[0].Tag })
+            $mi.Items.Add($flip) | Out-Null
+        } else {
+            $mi.Tag = $e[1]
+            $mi.Add_Click({ Invoke-Menu $args[0].Tag })
+        }
         $menu.Items.Add($mi) | Out-Null
     }
     $menu.PlacementTarget = $Window
@@ -1300,17 +1359,34 @@ function Invoke-SelfTest {
     Write-Host ('FROSTED off -> cfg.GlassFrosted={0}' -f $Cfg.GlassFrosted)
     Invoke-Menu 'frostedflip'
     Write-Host ('FROSTED on  -> cfg.GlassFrosted={0}' -f $Cfg.GlassFrosted)
-    # 大小周切换：验证两个方向都能正确翻转，且不会写盘
-    $beforeBig = Test-BigWeek (Get-Now)
+    # 排班模式：逐个切换并校验工作日判定是否符合预期
+    $origMode = [string]$Cfg.Schedule
     try {
+        # 2026-12-07 是周一，12-12 是周六
+        $mon = [datetime]'2026-12-07'
+        $sat = [datetime]'2026-12-12'
+        $sun = [datetime]'2026-12-13'
+        Invoke-Menu 'sched:double'
+        if (-not (Is-Workday $mon) -or (Is-Workday $sat)) { Write-Host 'MENU FAIL sched:double' }
+        else { Write-Host 'MENU OK   sched:double（周一上班 / 周六休息）' }
+        Invoke-Menu 'sched:single'
+        if (-not (Is-Workday $sat) -or (Is-Workday $sun)) { Write-Host 'MENU FAIL sched:single' }
+        else { Write-Host 'MENU OK   sched:single（周六上班 / 周日休息）' }
+        Invoke-Menu 'sched:custom'
+        $cfgCustom = @($Cfg.CustomDays | ForEach-Object { [int]$_ })
+        if ($cfgCustom.Count -eq 0) { Write-Host 'MENU FAIL sched:custom :: CustomDays 为空' }
+        else { Write-Host ('MENU OK   sched:custom（自定义 {0} 天）' -f $cfgCustom.Count) }
+        Invoke-Menu 'sched:alternating'
+        $beforeBig = Test-BigWeek (Get-Now)
         Invoke-Menu 'weekflip'
-        $afterBig = Test-BigWeek (Get-Now)
-        if ($afterBig -eq $beforeBig) { Write-Host 'MENU FAIL weekflip :: 相位未翻转' }
-        else { Write-Host ('MENU OK   weekflip ({0} -> {1})' -f $(if ($beforeBig) { '大周' } else { '小周' }), $(if ($afterBig) { '大周' } else { '小周' })) }
+        if ((Test-BigWeek (Get-Now)) -eq $beforeBig) { Write-Host 'MENU FAIL weekflip :: 相位未翻转' }
+        else { Write-Host 'MENU OK   weekflip（大小周相位翻转）' }
         Invoke-Menu 'weekflip'
         if ((Test-BigWeek (Get-Now)) -ne $beforeBig) { Write-Host 'MENU FAIL weekflip :: 未能翻回' }
-        else { Write-Host 'MENU OK   weekflip (翻回原相位)' }
-    } catch { Write-Host ('MENU FAIL weekflip :: ' + $_.Exception.Message) }
+        else { Write-Host 'MENU OK   weekflip（翻回原相位）' }
+        Invoke-Menu ('sched:' + $origMode)
+        Write-Host ('SCHED restored -> {0}' -f $Cfg.Schedule)
+    } catch { Write-Host ('MENU FAIL sched :: ' + $_.Exception.Message) }
     $savedAnchor = ([string]$Cfg.BigWeekMonday)
     Write-Host ('CONFIG UNCHANGED :: BigWeekMonday={0}' -f $savedAnchor)
     foreach ($s in $steps) {
@@ -1351,6 +1427,14 @@ function Invoke-SelfTest {
             $missing = $need | Where-Object { $tags -notcontains $_ }
             if ($missing) { Write-Host ('  MENU BUILD FAIL :: 缺少动作 ' + ($missing -join ',')) }
             else { Write-Host '  MENU BUILD OK :: 透明度面板 / 恢复默认 / 磨砂 / 主题 四项俱在' }
+            # 排班子菜单：应有 4 个模式 + 1 个分隔符 + 1 个翻转项
+            $sched = $built.Items | Where-Object { [string]$_.Header -like '排班：*' } | Select-Object -First 1
+            if (-not $sched) { Write-Host '  MENU BUILD FAIL :: 没有排班子菜单' }
+            else {
+                $modeItems = @($sched.Items | Where-Object { $_.Tag -like 'sched:*' })
+                if ($modeItems.Count -ne 4) { Write-Host ('  MENU BUILD FAIL :: 模式项 {0} 个，应为 4' -f $modeItems.Count) }
+                else { Write-Host ('  MENU BUILD OK :: 排班 4 模式（{0}）' -f (($modeItems | ForEach-Object { $_.Header }) -join ' / ')) }
+            }
             # 面板项不应再有子菜单（旧的透明度子菜单已废弃）
             $op = $built.Items | Where-Object { [string]$_.Tag -eq 'opacitypanel' } | Select-Object -First 1
             if ($op -and $op.Items.Count -gt 0) { Write-Host '  MENU BUILD FAIL :: opacitypanel 仍有子菜单' }

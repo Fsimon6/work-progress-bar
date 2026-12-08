@@ -47,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File WorkProgress.ps1
 | 操作 | 效果 |
 | --- | --- |
 | 鼠标左键拖动 | 移动窗口，位置自动记住 |
-| 右键 | 置顶 / 极简模式 / 切换大小周 / 换成实色面板 / 开启磨砂 / 透明度面板（双滑杆）/ 透明度恢复默认 / 看一次下班彩蛋 / 打开配置 / 回右下角 / 退出 |
+| 右键 | 置顶 / 极简模式 / 排班（双休·单休·大小周·自定义）/ 换成实色面板 / 开启磨砂 / 透明度面板（双滑杆）/ 透明度恢复默认 / 看一次下班彩蛋 / 打开配置 / 回右下角 / 退出 |
 | 点百分比 | 记录摸鱼次数（摸鱼计数，别声张） |
 | 鼠标悬浮 | 显示当前阶段表情与文案、日薪 / 时薪 / 秒薪 |
 | 点 📌 / ✕ | 置顶开关 / 退出 |
@@ -70,9 +70,10 @@ powershell -ExecutionPolicy Bypass -File WorkProgress.ps1
     "WorkEnd": "18:00",          // 下午下班
     "LunchStart": "12:00",       // 午休开始
     "LunchEnd": "13:30",         // 午休结束
-    "WorkDays": [1,2,3,4,5],     // 小周上班日，1=周一 ... 7=周日
-    "BigWeekDays": [1,2,3,4,5,6],// 大周上班日（周六也上）
-    "Schedule": "alternating",   // alternating = 大小周交替；fixed = 每周相同
+    "Schedule": "double",        // double=双休 single=单休 alternating=大小周 custom=自定义
+    "WorkDays": [1,2,3,4,5],     // 大小周里"小周"的上班日，1=周一 ... 7=周日
+    "BigWeekDays": [1,2,3,4,5,6],// 大小周里"大周"的上班日
+    "CustomDays": [1,2,3,4,5],   // 自定义模式的上班日（仅 Schedule=custom 生效）
     "BigWeekMonday": "2026-11-30", // 某个"大周"的周一，作为交替锚点
     "Salary": 8000,              // 月薪（元，填你自己的）
     "OvertimeWarn": 2,           // 加班几小时后进入"灵魂出窍"状态
@@ -88,7 +89,18 @@ powershell -ExecutionPolicy Bypass -File WorkProgress.ps1
 }
 ```
 
-**大小周怎么算**：以 `BigWeekMonday` 那一周为大周，之后逐周交替。如果发现排班反了，右键「切换大小周」即可，它会把锚点写回配置。固定双休 / 单休就把 `Schedule` 改成 `fixed`，只看 `WorkDays`。
+**排班模式**（右键菜单里可直接切换，会写回配置）：
+
+| `Schedule` | 含义 | 用到的字段 |
+| --- | --- | --- |
+| `double` | 双休，周一到周五上班 | 无需额外配置 |
+| `single` | 单休，只休周日（周六上班） | 无需额外配置 |
+| `alternating` | 大小周交替 | `WorkDays`（小周）、`BigWeekDays`（大周）、`BigWeekMonday`（锚点） |
+| `custom` | 任意组合 | `CustomDays`，例如 `[1,3,5]` 表示只上周一三五 |
+
+**大小周怎么算**：以 `BigWeekMonday` 那一周为大周，之后逐周交替。排班反了就在右键「排班 → 大小周」子菜单里点「翻转本周相位」。
+
+**自定义怎么用**：把 `Schedule` 设为 `custom`，在 `CustomDays` 里填上班的星期（`1`=周一 … `7`=周日）。例如单双周轮休可填 `[1,2,3,4,5]`，只上三天可填 `[1,3,5]`。
 
 **示例预设**：9:00–12:00 + 13:30–18:00（净 7.5 小时），大小休，锚点 2026-11-30 为大周。
 
