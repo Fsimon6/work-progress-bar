@@ -1165,6 +1165,7 @@ function Invoke-Menu($action) {
             $Window.UpdateLayout()
         }
         'celebrate' { Show-Celebrate (Get-Random -InputObject @($CelebrateLines)) }
+        'settings' { Open-Settings }
         'edit' { Start-Process notepad.exe $CfgPath }
         'reset' {
             $Cfg.Left = -1; $Cfg.Top = -1; Write-Config $Cfg
@@ -1204,6 +1205,230 @@ function Place-Remembered {
 
 $Window.Add_MouseLeftButtonDown({ try { $Window.DragMove() } catch { } })
 
+# ---------------------------------------------------------------- 设置窗口
+# 可视化编辑时间 / 排班 / 薪资，避免新手手改 JSON
+[xml]$SettingsXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="上班进度条 · 设置" Width="420" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+  <Border CornerRadius="16" Margin="12" Background="#F2151B2E" BorderBrush="#4DFFFFFF" BorderThickness="1">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.55" Color="#FF000000"/>
+    </Border.Effect>
+    <StackPanel Margin="20,16,20,18">
+      <Grid>
+        <TextBlock Text="设置" Foreground="#FFFFFFFF" FontSize="16" FontWeight="SemiBold"
+                   FontFamily="Microsoft YaHei UI" VerticalAlignment="Center"/>
+        <Button Name="SettingsClose" Content="✕" Width="26" Height="26" FontSize="12"
+                HorizontalAlignment="Right" Foreground="#FF9FB0D0" Background="Transparent"
+                BorderThickness="0" Cursor="Hand" ToolTip="关闭（不保存）"/>
+      </Grid>
+
+      <TextBlock Text="上下班与午休" Foreground="#FF7E8FB5" FontSize="11" Margin="0,14,0,6"
+                 FontFamily="Microsoft YaHei UI"/>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" Margin="0,0,8,0">
+          <TextBlock Text="上班" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+          <TextBox Name="SetWorkStart" Margin="0,4,0,0" Padding="8,5" FontSize="13" FontFamily="Consolas"
+                   Background="#33000000" Foreground="#FFFFFFFF" BorderBrush="#3DFFFFFF" BorderThickness="1"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Margin="8,0,0,0">
+          <TextBlock Text="下班" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+          <TextBox Name="SetWorkEnd" Margin="0,4,0,0" Padding="8,5" FontSize="13" FontFamily="Consolas"
+                   Background="#33000000" Foreground="#FFFFFFFF" BorderBrush="#3DFFFFFF" BorderThickness="1"/>
+        </StackPanel>
+      </Grid>
+      <Grid Margin="0,10,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" Margin="0,0,8,0">
+          <TextBlock Text="午休开始" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+          <TextBox Name="SetLunchStart" Margin="0,4,0,0" Padding="8,5" FontSize="13" FontFamily="Consolas"
+                   Background="#33000000" Foreground="#FFFFFFFF" BorderBrush="#3DFFFFFF" BorderThickness="1"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Margin="8,0,0,0">
+          <TextBlock Text="午休结束" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+          <TextBox Name="SetLunchEnd" Margin="0,4,0,0" Padding="8,5" FontSize="13" FontFamily="Consolas"
+                   Background="#33000000" Foreground="#FFFFFFFF" BorderBrush="#3DFFFFFF" BorderThickness="1"/>
+        </StackPanel>
+      </Grid>
+
+      <TextBlock Text="排班" Foreground="#FF7E8FB5" FontSize="11" Margin="0,16,0,6"
+                 FontFamily="Microsoft YaHei UI"/>
+      <ComboBox Name="SetSchedule" Height="30" FontSize="13" FontFamily="Microsoft YaHei UI">
+        <ComboBoxItem Content="双休（周一到周五）" Tag="double"/>
+        <ComboBoxItem Content="单休（只休周日）" Tag="single"/>
+        <ComboBoxItem Content="大小周交替" Tag="alternating"/>
+        <ComboBoxItem Content="自定义" Tag="custom"/>
+      </ComboBox>
+
+      <StackPanel Name="CustomDaysBox" Margin="0,10,0,0" Visibility="Collapsed">
+        <TextBlock Text="上班日（勾选）" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+        <WrapPanel Margin="0,6,0,0">
+          <CheckBox Name="Day1" Content="一" Margin="0,0,12,0" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+          <CheckBox Name="Day2" Content="二" Margin="0,0,12,0" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+          <CheckBox Name="Day3" Content="三" Margin="0,0,12,0" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+          <CheckBox Name="Day4" Content="四" Margin="0,0,12,0" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+          <CheckBox Name="Day5" Content="五" Margin="0,0,12,0" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+          <CheckBox Name="Day6" Content="六" Margin="0,0,12,0" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+          <CheckBox Name="Day7" Content="日" Foreground="#FFDCE6FA" FontFamily="Microsoft YaHei UI"/>
+        </WrapPanel>
+      </StackPanel>
+
+      <TextBlock Text="薪资" Foreground="#FF7E8FB5" FontSize="11" Margin="0,16,0,6"
+                 FontFamily="Microsoft YaHei UI"/>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" Margin="0,0,8,0">
+          <TextBlock Text="月薪（元）" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+          <TextBox Name="SetSalary" Margin="0,4,0,0" Padding="8,5" FontSize="13" FontFamily="Consolas"
+                   Background="#33000000" Foreground="#FFFFFFFF" BorderBrush="#3DFFFFFF" BorderThickness="1"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Margin="8,0,0,0">
+          <TextBlock Text="加班几小时后变脸" Foreground="#FF8FA0C4" FontSize="10.5" FontFamily="Microsoft YaHei UI"/>
+          <TextBox Name="SetOvertime" Margin="0,4,0,0" Padding="8,5" FontSize="13" FontFamily="Consolas"
+                   Background="#33000000" Foreground="#FFFFFFFF" BorderBrush="#3DFFFFFF" BorderThickness="1"/>
+        </StackPanel>
+      </Grid>
+
+      <TextBlock Name="SettingsError" Text="" Foreground="#FFFF8A8A" FontSize="11" Margin="0,10,0,0"
+                 TextWrapping="Wrap" FontFamily="Microsoft YaHei UI" Visibility="Collapsed"/>
+
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+        <Button Name="SettingsCancel" Content="取消" Width="76" Height="30" Margin="0,0,10,0"
+                Background="#22FFFFFF" Foreground="#FFDCE6FA" BorderThickness="0"
+                FontFamily="Microsoft YaHei UI" Cursor="Hand"/>
+        <Button Name="SettingsSave" Content="保存" Width="76" Height="30"
+                Background="#FF3D8BFF" Foreground="#FFFFFFFF" BorderThickness="0"
+                FontFamily="Microsoft YaHei UI" FontWeight="SemiBold" Cursor="Hand"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+
+$script:SettingsWindow = $null
+
+# 校验并应用设置。纯逻辑，便于自测；返回 $null 表示成功，否则返回错误文案
+function Set-SettingsFromValues($workStart, $workEnd, $lunchStart, $lunchEnd, $salary, $overtime, $modeTag, $customDays) {
+    $times = @{}
+    foreach ($pair in @(@('WorkStart', $workStart), @('WorkEnd', $workEnd),
+                        @('LunchStart', $lunchStart), @('LunchEnd', $lunchEnd))) {
+        $txt = [string]$pair[1]
+        $m = [regex]::Match($txt, '^\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*$')
+        if (-not $m.Success) { return "时间格式应为 HH:mm，例如 09:00（当前：$txt）" }
+        $h = [int]$m.Groups[1].Value; $mi = [int]$m.Groups[2].Value
+        if ($h -gt 23 -or $mi -gt 59) { return "时间超出范围：$txt" }
+        $times[$pair[0]] = ('{0:d2}:{1:d2}' -f $h, $mi)
+    }
+    $toMin = { param($t) $p = $t -split ':'; [int]$p[0] * 60 + [int]$p[1] }
+    $ws = & $toMin $times.WorkStart; $we = & $toMin $times.WorkEnd
+    $ls = & $toMin $times.LunchStart; $le = & $toMin $times.LunchEnd
+    if ($we -le $ws) { return '下班时间必须晚于上班时间' }
+    if ($ls -lt $ws -or $le -gt $we) { return '午休必须落在上下班区间内' }
+    if ($le -le $ls) { return '午休结束必须晚于午休开始' }
+
+    $sal = 0.0
+    if (-not [double]::TryParse([string]$salary, [ref]$sal) -or $sal -le 0) { return '月薪必须是大于 0 的数字' }
+    $ot = 0
+    if (-not [int]::TryParse([string]$overtime, [ref]$ot) -or $ot -lt 0) { return '加班阈值必须是非负整数' }
+    if ($modeTag -notin @('double', 'single', 'alternating', 'custom')) { return '排班模式无效' }
+    $days = @($customDays | Where-Object { $_ -ge 1 -and $_ -le 7 } | ForEach-Object { [int]$_ })
+    if ($modeTag -eq 'custom' -and $days.Count -eq 0) { return '自定义排班至少要选一天' }
+
+    $Cfg.WorkStart = $times.WorkStart
+    $Cfg.WorkEnd = $times.WorkEnd
+    $Cfg.LunchStart = $times.LunchStart
+    $Cfg.LunchEnd = $times.LunchEnd
+    $Cfg.Salary = $sal
+    $Cfg.OvertimeWarn = $ot
+    $Cfg.Schedule = $modeTag
+    if ($days.Count -gt 0) { $Cfg.CustomDays = $days }
+    Initialize-Schedule
+    Write-Config $Cfg
+    return $null
+}
+
+function Open-Settings {
+    if ($script:SettingsWindow) {
+        $script:SettingsWindow.Activate()
+        return
+    }
+    $w = [System.Windows.Markup.XamlReader]::Parse($SettingsXaml.OuterXml)
+    $ns = [System.Windows.NameScope]::GetNameScope($w)
+    $el = @{}
+    foreach ($n in @('SettingsClose','SettingsCancel','SettingsSave','SetWorkStart','SetWorkEnd',
+                     'SetLunchStart','SetLunchEnd','SetSchedule','CustomDaysBox',
+                     'Day1','Day2','Day3','Day4','Day5','Day6','Day7',
+                     'SetSalary','SetOvertime','SettingsError')) {
+        $el[$n] = $ns.FindName($n)
+    }
+    # 填充当前值
+    $el.SetWorkStart.Text = [string]$Cfg.WorkStart
+    $el.SetWorkEnd.Text = [string]$Cfg.WorkEnd
+    $el.SetLunchStart.Text = [string]$Cfg.LunchStart
+    $el.SetLunchEnd.Text = [string]$Cfg.LunchEnd
+    $el.SetSalary.Text = [string]$Cfg.Salary
+    $el.SetOvertime.Text = [string]$Cfg.OvertimeWarn
+    $modeIndex = switch ($script:ScheduleMode) { 'double' {0} 'single' {1} 'alternating' {2} 'custom' {3} default {0} }
+    $el.SetSchedule.SelectedIndex = $modeIndex
+    $customList = @($Cfg.CustomDays | ForEach-Object { [int]$_ })
+    for ($i = 1; $i -le 7; $i++) {
+        $el["Day$i"].IsChecked = ($customList -contains $i)
+    }
+    $el.CustomDaysBox.Visibility = if ($script:ScheduleMode -eq 'custom') {
+        [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+
+    $el.SetSchedule.Add_SelectionChanged({
+        $el.CustomDaysBox.Visibility = if ($el.SetSchedule.SelectedIndex -eq 3) {
+            [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $w.UpdateLayout()
+    })
+
+    # 窗口跟随主窗口，避免跑到屏幕外
+    $w.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterScreen
+    $w.Topmost = $true
+    $w.Add_MouseLeftButtonDown({ try { $w.DragMove() } catch { } })
+
+    $close = { $script:SettingsWindow = $null; $w.Close() }
+    $el.SettingsClose.Add_Click($close)
+    $el.SettingsCancel.Add_Click($close)
+
+    $el.SettingsSave.Add_Click({
+        $custom = @()
+        for ($i = 1; $i -le 7; $i++) { if ($el["Day$i"].IsChecked) { $custom += $i } }
+        $modeTag = [string]($el.SetSchedule.SelectedItem).Tag
+        $err = Set-SettingsFromValues $el.SetWorkStart.Text $el.SetWorkEnd.Text `
+            $el.SetLunchStart.Text $el.SetLunchEnd.Text `
+            $el.SetSalary.Text $el.SetOvertime.Text $modeTag $custom
+        if ($err) {
+            $el.SettingsError.Text = $err
+            $el.SettingsError.Visibility = [System.Windows.Visibility]::Visible
+            $w.UpdateLayout()
+            return
+        }
+        $el.SettingsError.Visibility = [System.Windows.Visibility]::Collapsed
+        Add-Ticks
+        Update-Ui
+        Request-Glass
+        $script:SettingsWindow = $null
+        $w.Close()
+    })
+
+    $w.Add_Closed({ $script:SettingsWindow = $null })
+    $script:SettingsWindow = $w
+    $w.ShowDialog() | Out-Null
+}
+
 $Window.Add_MouseRightButtonDown({
     $menu = New-Object System.Windows.Controls.ContextMenu
     $entries = @()
@@ -1222,6 +1447,7 @@ $Window.Add_MouseRightButtonDown({
     $entries += , @($panelLabel, 'opacitypanel')
     $entries += , @('透明度恢复默认', 'opacityreset')
     $entries += , @('看一次下班彩蛋', 'celebrate')
+    $entries += , @('设置（时间 / 排班 / 薪资）', 'settings')
     $entries += , @('打开配置文件', 'edit')
     $entries += , @('回到右下角', 'reset')
     $entries += , @('退出', 'quit')
@@ -1407,6 +1633,32 @@ function Invoke-SelfTest {
     }
     try { Add-Ticks; Write-Host 'TICKS OK' } catch { Write-Host ("TICKS FAIL :: {0}" -f $_.Exception.Message) }
     try { Update-Ui; Write-Host 'RENDER OK' } catch { Write-Host ("RENDER FAIL :: {0}" -f $_.Exception.Message) }
+    # 设置窗口的输入校验：非法值必须被拒，合法值必须写回
+    $origCfg = @{ WorkStart=$Cfg.WorkStart; WorkEnd=$Cfg.WorkEnd; Salary=$Cfg.Salary; Schedule=$Cfg.Schedule }
+    $cases = @(
+        @{ L='合法输入';        Exp=$false; Args=@('09:00','18:00','12:00','13:30','8000','2','double',@()) }
+        @{ L='全角冒号';        Exp=$false; Args=@('09：00','18:00','12:00','13:30','8000','2','double',@()) }
+        @{ L='时间格式错';      Exp=$true;  Args=@('9点','18:00','12:00','13:30','8000','2','double',@()) }
+        @{ L='小时越界';        Exp=$true;  Args=@('25:00','18:00','12:00','13:30','8000','2','double',@()) }
+        @{ L='下班早于上班';    Exp=$true;  Args=@('18:00','09:00','12:00','13:30','8000','2','double',@()) }
+        @{ L='午休越界';        Exp=$true;  Args=@('09:00','18:00','12:00','19:00','8000','2','double',@()) }
+        @{ L='薪资非数字';      Exp=$true;  Args=@('09:00','18:00','12:00','13:30','abc','2','double',@()) }
+        @{ L='自定义空选';      Exp=$true;  Args=@('09:00','18:00','12:00','13:30','8000','2','custom',@()) }
+        @{ L='自定义 1/3/5';    Exp=$false; Args=@('09:00','18:00','12:00','13:30','8000','2','custom',@(1,3,5)) }
+    )
+    $cfgFails = 0
+    foreach ($c in $cases) {
+        $r = Set-SettingsFromValues -workStart $c.Args[0] -workEnd $c.Args[1] -lunchStart $c.Args[2] `
+             -lunchEnd $c.Args[3] -salary $c.Args[4] -overtime $c.Args[5] `
+             -modeTag $c.Args[6] -customDays $c.Args[7]
+        $got = [bool]$r
+        if ($got -ne $c.Exp) { Write-Host ("SETTINGS FAIL :: {0} -> '{1}'" -f $c.L, $r); $cfgFails++ }
+    }
+    if ($cfgFails -eq 0) { Write-Host ('SETTINGS OK :: {0} 个校验用例全过' -f $cases.Count) }
+    # 还原配置，避免自测污染
+    $Cfg.WorkStart = $origCfg.WorkStart; $Cfg.WorkEnd = $origCfg.WorkEnd
+    $Cfg.Salary = $origCfg.Salary; $Cfg.Schedule = $origCfg.Schedule
+    Initialize-Schedule
     # 右键菜单构建：验证透明度面板项与磨砂项真的能生成
     try {
         $ev = [System.Windows.UIElement]::MouseRightButtonDownEvent
