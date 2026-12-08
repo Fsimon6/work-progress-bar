@@ -58,7 +58,7 @@ $script:Defaults = [ordered]@{
     Theme        = 'glass'               # glass = 玻璃拟态；solid = 深色面板
     GlassFrosted = $false                # 磨砂开关：true = 磨砂玻璃（模糊壁纸），false = 透明玻璃（看穿下层）
     GlassBlur    = 14                    # 磨砂强度（1-24），仅磨砂开启时生效
-    GlassSat     = 1.55                  # 饱和度增益，玻璃拟态 玻璃靠提饱和保持通透
+    GlassSat     = 1.55                  # 饱和度增益，玻璃靠提饱和保持通透
     GlassTint    = '#4D0E1622'           # 玻璃上的冷色蒙层（ARGB，前两位是浓度）
     BgOpacity    = 80                    # 界面透明度 0-100：100 = 纯透明，0 = 完全不透明
     TextOpacity  = 0                     # 文字透明度 0-100，独立于界面（0 = 文字完全不透明）
@@ -361,7 +361,7 @@ public static class GlassEngine
                     r0 = Cl((int)(avg + (r0 - avg) * sat), 0, 255);
                 }
                 double u = (double)x / (ow - 1), v = (double)y / (oh - 1);
-                // 冷色蒙层 + 左上高光，模拟 玻璃拟态 玻璃的受光方向
+                // 冷色蒙层 + 左上高光，模拟玻璃的受光方向
                 double sheen = (1.0 - (u * 0.5 + v * 0.5));
                 sheen = sheen * sheen * 26.0;
                 double glow = edgeGlow;
@@ -407,7 +407,7 @@ public static class GlassEngine
             <GradientStop Color="#F60D1A31" Offset="1"/>
           </LinearGradientBrush>
         </Border.Background>
-        <!-- 玻璃内部：顶部镜面反光 + 底部沉色，模拟 玻璃拟态 的受光方向 -->
+        <!-- 玻璃内部：顶部镜面反光 + 底部沉色，模拟受光方向 -->
         <Border Name="Gloss" CornerRadius="17" IsHitTestVisible="False">
           <Border.Background>
             <LinearGradientBrush StartPoint="0,0" EndPoint="0.3,1">
@@ -1180,6 +1180,7 @@ $Window.Add_MouseRightButtonDown({
     $panelLabel = if ($Ui.OpacityPanel.Visibility -eq [System.Windows.Visibility]::Visible) { '收起透明度面板' } else { '透明度面板（滑杆调节）' }
     $entries += , @($panelLabel, 'opacitypanel')
     $entries += , @('透明度恢复默认', 'opacityreset')
+    $entries += , @('看一次下班彩蛋', 'celebrate')
     $entries += , @('打开配置文件', 'edit')
     $entries += , @('回到右下角', 'reset')
     $entries += , @('退出', 'quit')
